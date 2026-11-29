@@ -31,29 +31,24 @@ describe("scale", () => {
 });
 
 describe("output naming", () => {
-  it("uses 原名_1080p.mp4 for 1080p output and increments without overwriting", () => {
-    const size = { width: 1920, height: 1080 };
-    expect(suggestedOutputName("/tmp/假期.mov", size)).toBe("假期_1080p.mp4");
+  it("uses 原名_1080p.mp4 even for 720p and increments without overwriting", () => {
+    expect(suggestedOutputName("/tmp/假期.mov", { width: 1280, height: 720 })).toBe("假期_1080p.mp4");
+    expect(suggestedOutputName("/tmp/假期.mov", { width: 1920, height: 1080 })).toBe("假期_1080p.mp4");
     const exists = (p: string) => p.endsWith("假期_1080p.mp4") || p.endsWith("假期_1080p (2).mp4");
-    expect(allocateOutputPath("/tmp/假期.mov", exists, size)).toBe("/tmp/假期_1080p (3).mp4");
+    expect(allocateOutputPath("/tmp/假期.mov", exists)).toBe("/tmp/假期_1080p (3).mp4");
   });
 
-  it("names 720p output as _720p", () => {
-    expect(suggestedOutputName("/tmp/假期.mov", { width: 1280, height: 720 })).toBe("假期_720p.mp4");
-  });
-
-  it("keeps the resolution name until a pattern or folder is set, then uses that and still refuses to overwrite", () => {
-    const small = { width: 1280, height: 720 };
-    const held = new Set<string>();
+  it("shares one folder, skips a path that resolves to the source, and keeps concurrent names apart", () => {
     const nowhere = () => false;
-    expect(allocateOutputPath("/videos/假期.mov", nowhere, small)).toBe("/videos/假期_720p.mp4");
-    expect(allocateOutputPath("/videos/假期.mov", nowhere, small, { directory: "/out", pattern: null }, held)).toBe("/out/假期_720p.mp4");
-    expect(allocateOutputPath("/videos/假期.mov", nowhere, small, { directory: "/out", pattern: "{originalStem}_1080p.mp4" })).toBe("/out/假期_1080p.mp4");
-    const taken = (p: string) => p === "/out/假期_mail.mp4";
-    expect(allocateOutputPath("/videos/假期.mov", taken, small, { directory: "/out", pattern: "{originalStem}_mail" })).toBe("/out/假期_mail (2).mp4");
-    expect(allocateOutputPath("/videos/假期.mov", nowhere, small, { directory: "/out", pattern: "{originalStem}_mail.mp4" }, held)).toBe("/out/假期_mail.mp4");
-    expect(allocateOutputPath("/videos/假期.mov", nowhere, small, { directory: "/out", pattern: "{originalStem}_mail.mp4" }, held)).toBe("/out/假期_mail (2).mp4");
-    held.delete("/out/假期_mail.mp4");
-    expect(allocateOutputPath("/videos/假期.mov", nowhere, small, { directory: "/out", pattern: "{originalStem}_mail.mp4" }, held)).toBe("/out/假期_mail.mp4");
+    const plan = { directory: "/out", fileName: null, suffix: "_1080p" };
+    expect(allocateOutputPath("/videos/a/假期.mov", nowhere, plan)).toBe("/out/假期_1080p.mp4");
+    expect(allocateOutputPath("/videos/假期.mp4", nowhere, { directory: "/videos", fileName: "假期.mp4", suffix: null })).toBe("/videos/假期 (2).mp4");
+    expect(allocateOutputPath("/videos/nested/../假期.mp4", nowhere, { directory: "/videos", fileName: "假期.mp4", suffix: null })).toBe("/videos/假期 (2).mp4");
+    const held = new Set<string>();
+    const first = allocateOutputPath("/videos/假期.mov", nowhere, plan, held);
+    const second = allocateOutputPath("/clips/假期.mp4", nowhere, plan, held);
+    expect(first).toBe("/out/假期_1080p.mp4");
+    expect(second).toBe("/out/假期_1080p (2).mp4");
+    expect(first).not.toBe(second);
   });
 });

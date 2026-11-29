@@ -13,7 +13,7 @@ import { probeFile, isLikelyVideoPath } from "./ffmpeg/probe";
 import { CompressJob } from "./ffmpeg/job";
 import { QualityAnalyzer } from "./ffmpeg/quality-analysis";
 import { UpdateChecker } from "./update/checker";
-import { checkGuards } from "./fs/guard";
+import { checkGuards, checkOutputPlan } from "./fs/guard";
 import { selectOutputDirectory, selectVideo } from "./fs/dialog";
 import { openFile, revealInFinder } from "./fs/open";
 import type { OutputPreviewGate } from "./media-protocol";
@@ -61,11 +61,12 @@ function readCap(value: unknown): number | null | "bad" {
 }
 
 function readOutput(raw: unknown): OutputPlan {
-  if (!raw || typeof raw !== "object") return { directory: null, pattern: null };
-  const rec = raw as { directory?: unknown; pattern?: unknown };
+  if (!raw || typeof raw !== "object") return { directory: null, fileName: null, suffix: null };
+  const rec = raw as { directory?: unknown; fileName?: unknown; suffix?: unknown };
   return normalizeOutputPlan({
     directory: typeof rec.directory === "string" ? rec.directory : null,
-    pattern: typeof rec.pattern === "string" ? rec.pattern : null,
+    fileName: typeof rec.fileName === "string" ? rec.fileName : null,
+    suffix: typeof rec.suffix === "string" ? rec.suffix : null,
   });
 }
 
@@ -108,10 +109,10 @@ export function registerIpc(ctx: MainContext): void {
     return selectVideo(win);
   });
 
-  ipcMain.handle("select-output-directory", async () => {
+  ipcMain.handle("select-output-directory", async (_e, defaultPath: unknown) => {
     const win = ctx.getWindow();
     if (!win) return null;
-    return selectOutputDirectory(win);
+    return selectOutputDirectory(win, typeof defaultPath === "string" ? defaultPath : null);
   });
 
   ipcMain.handle("probe", async (_e, filePath: string) => {
@@ -203,6 +204,12 @@ export function registerIpc(ctx: MainContext): void {
     const output = readOutput(input?.output);
     const outputProblem = validateOutput(output);
     if (outputProblem) return { ok: false, message: outputProblem };
+    const guard = await checkOutputPlan(items.map((item) => ({
+      filePath: item.filePath,
+      targetMB: item.targetMB,
+      sizeBytes: item.sizeBytes,
+    })), output.directory);
+    if (!guard.ok) return { ok: false, message: guard.message };
     ctx.preview.revoke();
     return ctx.queue.start(items, output);
   });

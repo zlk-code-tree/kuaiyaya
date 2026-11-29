@@ -8,12 +8,18 @@ const mocked = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   probe: null as ProbeInfo | null,
   dialogResult: { canceled: false, filePaths: [] as string[] },
+  dialogOptions: null as { defaultPath?: string } | null,
 }));
 vi.mock("electron", () => ({
   ipcMain: { handle: (name: string, handler: (...args: unknown[]) => unknown) => mocked.handlers.set(name, handler) },
   app: { getVersion: () => "test" },
   clipboard: { writeText: () => {} },
-  dialog: { showOpenDialog: async () => mocked.dialogResult },
+  dialog: {
+    showOpenDialog: async (_win: unknown, options: { defaultPath?: string }) => {
+      mocked.dialogOptions = options;
+      return mocked.dialogResult;
+    },
+  },
   shell: {},
 }));
 vi.mock("../ffmpeg/probe", () => ({
@@ -62,33 +68,49 @@ describe("output settings IPC", () => {
 
   afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
 
-  it("forwards a chosen folder and pattern, and rejects a pattern that leaves the folder", async () => {
+  it("forwards a chosen folder and blocks a bad folder before starting", async () => {
     const out = join(dir, "out");
     await mkdir(out);
-    await invoke("start-compress", { filePath: path, targetMB: null, output: { directory: out, pattern: "{originalStem}_mail.mp4" } });
+    await invoke("start-compress", {
+      filePath: path,
+      targetMB: null,
+      output: { directory: out, fileName: "source_mail.mp4", suffix: null },
+    });
     expect(runJob).toHaveBeenCalledWith(expect.objectContaining({
       targetMB: null,
-      output: { directory: out, pattern: "{originalStem}_mail.mp4" },
+      output: { directory: out, fileName: "source_mail.mp4", suffix: null },
     }));
+
     await expect(invoke("start-compress", {
       filePath: path,
       targetMB: 1,
-      output: { directory: out, pattern: "../escape.mp4" },
-    })).rejects.toThrow("文件名不能包含文件夹");
+      output: { directory: path, fileName: null, suffix: null },
+    })).rejects.toThrow("不能把原片本身当作输出位置");
     expect(runJob).toHaveBeenCalledTimes(1);
 
     const queued = await invoke<{ ok: boolean; message?: string }>("queue-start", {
-      items: [{ id: "a", filePath: path, name: "source.mp4", targetMB: null, sizeBytes: 1, durationSec: 1, displayWidth: 1, displayHeight: 1 }],
-      output: { directory: "relative", pattern: "{originalStem}.mp4" },
+      items: [
+        { id: "a", filePath: path, name: "source.mp4", targetMB: null, sizeBytes: 8 * 1024 * 1024, durationSec: 1, displayWidth: 1, displayHeight: 1 },
+        { id: "b", filePath: join(dir, "b.mp4"), name: "b.mp4", targetMB: null, sizeBytes: 8 * 1024 * 1024, durationSec: 1, displayWidth: 1, displayHeight: 1 },
+      ],
+      output: { directory: join(dir, "missing"), fileName: null, suffix: "_1080p" },
     });
     expect(queued.ok).toBe(false);
-    expect(queued.message).toBe("所选文件夹无效。");
+    expect(queued.message).toContain("没有权限");
     expect(startQueue).not.toHaveBeenCalled();
+
+    const relative = await invoke<{ ok: boolean; message?: string }>("queue-start", {
+      items: [{ id: "a", filePath: path, name: "source.mp4", targetMB: null, sizeBytes: 1, durationSec: 1, displayWidth: 1, displayHeight: 1 }],
+      output: { directory: "relative", fileName: null, suffix: null },
+    });
+    expect(relative.ok).toBe(false);
+    expect(relative.message).toBe("所选文件夹无效。");
   });
 
   it("returns the folder picked in the dialog", async () => {
     mocked.dialogResult = { canceled: false, filePaths: [join(dir, "picked")] };
-    expect(await invoke("select-output-directory")).toBe(join(dir, "picked"));
+    expect(await invoke("select-output-directory", join(dir, "previous"))).toBe(join(dir, "picked"));
+    expect(mocked.dialogOptions?.defaultPath).toBe(join(dir, "previous"));
     mocked.dialogResult = { canceled: true, filePaths: [] };
     expect(await invoke("select-output-directory")).toBeNull();
   });

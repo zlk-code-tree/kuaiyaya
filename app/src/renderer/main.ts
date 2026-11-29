@@ -1,6 +1,7 @@
 import type { AnalysisProgress, AppScreen, DoneEvent, FailEvent, LicenseState, OutputPlan, ProbeInfo, ProgressEvent, QualityAnalysis, UpdateCheckResult } from "../shared/types";
 import { MSG } from "../shared/messages";
-import { patternProblem, plannedOutputName } from "../shared/filename";
+import { DEFAULT_OUTPUT_SUFFIX, fileStem, normalizeBatchSuffix } from "../shared/filename";
+import { carryBatchToPrepare, carryPrepareToBatch, freshBatchSettings, freshOutputSettings, outputUsesDefault, restoreOutputSettings, type OutputSettings } from "../shared/output-settings";
 import { readSharedTarget } from "../shared/queue";
 import { MEDIA_SCHEME, isOutputPreviewUrl } from "../shared/preview-url";
 import { fitOutput, outputLabel } from "../shared/scale";
@@ -14,7 +15,7 @@ import { SIZE_PRESETS_MB, applySlider, applyTyped, fromFileSize, sliderThumbMB, 
 const HINT_EMPTY = "没填时，按清晰度估算这支视频在保证画质下能压到多小，再按这个结果压。1080p 及以下不缩小，更高分辨率长边不超过 1920。";
 const HINT_CAP = "这个数字是上限。尽量压到这个体积，并在限制里把清晰度做到最好；能压得更小就保留更小的，不会往大了凑。必须小于原片。";
 const HINT_INVALID = "请输入 1 以上的整数 MB，或清空后按清晰度自动压。";
-const OUTPUT_HINT = "留空按清晰度命名（1080p 为原名_1080p.mp4）。{originalStem} 会换成原文件名。同名自动加 (2)、(3)，不覆盖。";
+const OUTPUT_HINT = "重名自动加 (2)、(3)，不覆盖。";
 
 const api = window.kuaiyaya;
 
@@ -23,9 +24,10 @@ let queue!: QueueController;
 let license: LicenseState | null = null;
 let probe: ProbeInfo | null = null;
 let target: TargetState | null = null;
-let outputDirectory: string | null = null;
-let outputPattern = "";
-let activeOutput: OutputPlan = { directory: null, pattern: null };
+let outputSettings: OutputSettings = freshBatchSettings();
+/** 只作为下一次文件夹对话框的起点，不会变成新准备页或新一批的默认目录。 */
+let dialogStartPath: string | null = null;
+let activeOutput: OutputPlan = { directory: null, fileName: null, suffix: null };
 let lastOutput: string | null = null;
 let working = false;
 let analyzing = false;
@@ -131,7 +133,7 @@ function syncStartButton(): void {
   }
   btn.classList.remove("waiting");
   btn.textContent = "开始压缩";
-  btn.disabled = blocked || analyzing || outputProblem() != null;
+  btn.disabled = blocked || analyzing;
 }
 
 function setKeyMsg(kind: "ok" | "err" | "", text: string): void {
@@ -179,12 +181,13 @@ function renderTarget(opts?: { keepInput?: boolean }): void {
 }
 
 function currentOutput(): OutputPlan {
-  const pattern = outputPattern.trim();
-  return { directory: outputDirectory, pattern: pattern || null };
+  const fileName = outputSettings.fileName.trim();
+  return { directory: outputSettings.directory, fileName: fileName || null, suffix: null };
 }
 
-function outputProblem(): string | null {
-  return patternProblem(outputPattern);
+function currentBatchOutput(): OutputPlan {
+  const suffix = outputSettings.suffix.trim();
+  return { directory: outputSettings.directory, fileName: null, suffix: suffix || null };
 }
 
 function renderOutputRule(): void {
@@ -192,11 +195,9 @@ function renderOutputRule(): void {
   const out = fitOutput({ width: probe.displayWidth, height: probe.displayHeight });
   const dim = outputLabel({ width: probe.displayWidth, height: probe.displayHeight });
   const scaled = out.width !== probe.displayWidth || out.height !== probe.displayHeight;
-  const name = plannedOutputName(probe.path, out, outputPattern);
-  const place = outputDirectory ? "保存在所选文件夹" : "与原片同一目录";
   $("outRule").textContent = scaled
-    ? `输出 ${dim} HEVC（H.265）mp4，带 hvc1 和 faststart。视频会按比例缩小，不放大。将保存为「${name}」，${place}。`
-    : `输出保持 ${dim} HEVC（H.265）mp4，带 hvc1 和 faststart，不缩小。将保存为「${name}」，${place}。`;
+    ? `输出 ${dim} HEVC（H.265）mp4，带 hvc1 和 faststart。视频会按比例缩小，不放大。`
+    : `输出保持 ${dim} HEVC（H.265）mp4，带 hvc1 和 faststart，不缩小。`;
 }
 
 function markPresets(prefix: string, mb: number | null): void {
@@ -208,33 +209,33 @@ function markPresets(prefix: string, mb: number | null): void {
   }
 }
 
-function syncOutputChrome(queueLocked?: boolean): void {
-  const text = outputDirectory ? outputDirectory : "与原片同一目录";
-  for (const id of ["outputDirLabel", "queueOutputDirLabel"]) {
-    const el = $(id);
-    el.textContent = text;
-    if (outputDirectory) el.title = outputDirectory;
-    else el.removeAttribute("title");
-  }
-  for (const id of ["outputDirReset", "queueOutputDirReset"]) {
-    $(id).classList.toggle("hidden", !outputDirectory);
-  }
-  const problem = outputProblem();
-  for (const id of ["outputPatternHint", "queueOutputHint"]) {
-    const el = $(id);
-    el.classList.toggle("warn", problem != null);
-    el.textContent = problem ?? OUTPUT_HINT;
-  }
-  for (const id of ["outputPattern", "queueOutputPattern"]) {
-    const el = $(id) as HTMLInputElement;
-    if (document.activeElement === el) continue;
-    if (el.value !== outputPattern) el.value = outputPattern;
-  }
+function syncOutputChrome(queueLocked?: boolean, samplePath?: string | null): void {
+  const readyLabel = $("outputDirLabel");
+  readyLabel.textContent = outputSettings.directory ?? "原片同目录";
+  if (outputSettings.directory) readyLabel.title = outputSettings.directory;
+  else readyLabel.removeAttribute("title");
+  const queueLabel = $("queueOutputDirLabel");
+  queueLabel.textContent = outputSettings.directory ?? "原片同目录，各支回到自己的目录";
+  if (outputSettings.directory) queueLabel.title = outputSettings.directory;
+  else queueLabel.removeAttribute("title");
+  $("outputDirReset").classList.toggle("hidden", outputUsesDefault(outputSettings, probe?.path ?? null, "single"));
+  $("queueOutputDirReset").classList.toggle("hidden", outputUsesDefault(outputSettings, samplePath ?? null, "batch"));
+  $("outputNameHint").textContent = OUTPUT_HINT;
+  const stem = samplePath ? fileStem(samplePath) : "原名";
+  $("queueOutputHint").textContent = `例如 ${stem}${normalizeBatchSuffix(outputSettings.suffix)}.mp4。重名自动加 (2)、(3)，不覆盖。`;
+  const fileInput = $("outputFileName") as HTMLInputElement;
+  if (document.activeElement !== fileInput && fileInput.value !== outputSettings.fileName) fileInput.value = outputSettings.fileName;
+  const suffixInput = $("queueSuffix") as HTMLInputElement;
+  if (document.activeElement !== suffixInput && suffixInput.value !== outputSettings.suffix) suffixInput.value = outputSettings.suffix;
   markPresets("readyPreset", target && !target.invalid ? target.targetMB : null);
   const queueRead = readSharedTarget(($("queueTarget") as HTMLInputElement).value);
   markPresets("queuePreset", queueRead.kind === "shared" ? queueRead.mb : null);
+  const readyLocked = working;
+  for (const id of ["outputFileName", "outputDirBtn", "outputDirReset"]) {
+    ($(id) as HTMLButtonElement).disabled = readyLocked;
+  }
   if (queueLocked == null) return;
-  for (const id of ["queueOutputPattern", "queueOutputDirBtn", "queueOutputDirReset", "queuePreset10", "queuePreset25"]) {
+  for (const id of ["queueSuffix", "queueOutputDirBtn", "queueOutputDirReset", "queuePreset10", "queuePreset25"]) {
     ($(id) as HTMLButtonElement).disabled = queueLocked;
   }
 }
@@ -245,26 +246,60 @@ function refreshOutputUi(): void {
   queue.syncStartButton();
 }
 
-function resetOutputDirectory(): void {
-  if (working || analyzing || queue.isRunning()) return;
-  outputDirectory = null;
+function outputLocked(): boolean {
+  return working || analyzing || queue.outputLocked();
+}
+
+function restoreOutput(): void {
+  if (outputLocked()) return;
+  const mode = screen === "screen-queue" ? "batch" : "single";
+  outputSettings = restoreOutputSettings(probe?.path ?? null, mode);
   refreshOutputUi();
 }
 
 async function chooseOutputDirectory(): Promise<void> {
-  if (working || analyzing || queue.isRunning()) return;
-  const picked = await api.selectOutputDirectory();
-  if (!picked) return;
-  outputDirectory = picked;
+  if (outputLocked()) return;
+  const picked = await api.selectOutputDirectory(dialogStartPath);
+  if (!picked || outputLocked()) return;
+  dialogStartPath = picked;
+  outputSettings = { ...outputSettings, directory: picked };
   refreshOutputUi();
 }
 
-function onPatternInput(event: Event): void {
-  outputPattern = (event.target as HTMLInputElement).value;
+function onFileNameInput(event: Event): void {
+  outputSettings = { ...outputSettings, fileName: (event.target as HTMLInputElement).value };
   syncOutputChrome();
-  renderOutputRule();
-  syncStartButton();
-  queue.syncStartButton();
+}
+
+function onFileNameBlur(): void {
+  if (outputSettings.fileName.trim() || !probe) return;
+  outputSettings = { ...outputSettings, fileName: freshOutputSettings(probe.path).fileName };
+  syncOutputChrome();
+}
+
+function onSuffixInput(event: Event): void {
+  outputSettings = { ...outputSettings, suffix: (event.target as HTMLInputElement).value };
+  syncOutputChrome();
+}
+
+function onSuffixBlur(): void {
+  if (outputSettings.suffix.trim()) return;
+  outputSettings = { ...outputSettings, suffix: DEFAULT_OUTPUT_SUFFIX };
+  syncOutputChrome();
+}
+
+function carryOutputFromPrepare(): void {
+  if (!probe) {
+    outputSettings = freshBatchSettings();
+    return;
+  }
+  outputSettings = carryPrepareToBatch(probe.path, outputSettings.fileName, outputSettings.directory);
+  syncOutputChrome();
+}
+
+function beginNewBatchOutput(): void {
+  outputSettings = freshBatchSettings();
+  syncOutputChrome();
 }
 
 function renderAnalysisSummary(): void {
@@ -377,10 +412,13 @@ function fillFileCard(): void {
   $("workSub").textContent = sub;
 }
 
-function showReady(info: ProbeInfo, carriedMB: number | null = null): void {
+function showReady(info: ProbeInfo, carriedMB: number | null = null, fromQueue = false): void {
   probe = info;
   qualityAnalysis = null;
   target = fromFileSize(info.sizeBytes, carriedMB);
+  outputSettings = fromQueue
+    ? carryBatchToPrepare(info.path, outputSettings.suffix, outputSettings.directory)
+    : freshOutputSettings(info.path);
   fillFileCard();
   renderTarget();
   setScreen("screen-ready");
@@ -390,6 +428,7 @@ function goIdle(): void {
   probe = null;
   target = null;
   qualityAnalysis = null;
+  outputSettings = freshBatchSettings();
   setScreen("screen-idle");
 }
 
@@ -478,11 +517,6 @@ async function onStart(): Promise<void> {
   }
   if (tooLarge(target)) {
     showAlert("无法开始压缩", MSG.targetTooLarge);
-    return;
-  }
-  const nameProblem = outputProblem();
-  if (nameProblem) {
-    showAlert("无法开始压缩", nameProblem);
     return;
   }
   activeOutput = currentOutput();
@@ -864,10 +898,11 @@ function bind(): void {
     setScreen,
     currentProbe: () => probe,
     currentReadyCap: () => (target && !target.invalid ? target.targetMB : null),
-    currentOutput,
-    outputProblem,
+    currentOutput: currentBatchOutput,
+    carryOutputFromPrepare,
+    beginNewBatchOutput,
     syncOutputChrome,
-    openSingle: (info, carriedMB) => showReady(info, carriedMB ?? null),
+    openSingle: (info, carriedMB, fromQueue) => showReady(info, carriedMB ?? null, fromQueue === true),
     goIdle,
     hasLicense: () => license == null || license.hasStoredKey,
     license: () => license ? Promise.resolve(license) : api.license.getState(),
@@ -975,10 +1010,12 @@ function bind(): void {
   }
   $("outputDirBtn").addEventListener("click", () => void chooseOutputDirectory());
   $("queueOutputDirBtn").addEventListener("click", () => void chooseOutputDirectory());
-  $("outputDirReset").addEventListener("click", () => resetOutputDirectory());
-  $("queueOutputDirReset").addEventListener("click", () => resetOutputDirectory());
-  $("outputPattern").addEventListener("input", onPatternInput);
-  $("queueOutputPattern").addEventListener("input", onPatternInput);
+  $("outputDirReset").addEventListener("click", () => restoreOutput());
+  $("queueOutputDirReset").addEventListener("click", () => restoreOutput());
+  $("outputFileName").addEventListener("input", onFileNameInput);
+  $("outputFileName").addEventListener("blur", onFileNameBlur);
+  $("queueSuffix").addEventListener("input", onSuffixInput);
+  $("queueSuffix").addEventListener("blur", onSuffixBlur);
 
   const slider = $("sizeSlider") as HTMLInputElement;
   const input = $("sizeInput") as HTMLInputElement;

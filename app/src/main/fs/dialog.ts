@@ -10,9 +10,10 @@ export async function selectVideo(win: BrowserWindow): Promise<string[]> {
   return res.filePaths;
 }
 
-export async function selectOutputDirectory(win: BrowserWindow): Promise<string | null> {
+export async function selectOutputDirectory(win: BrowserWindow, defaultPath?: string | null): Promise<string | null> {
   const res = await dialog.showOpenDialog(win, {
     title: "选择输出文件夹",
+    defaultPath: defaultPath?.trim() || undefined,
     properties: ["openDirectory", "createDirectory"],
   });
   if (res.canceled || res.filePaths.length === 0) return null;

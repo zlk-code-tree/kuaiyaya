@@ -644,10 +644,10 @@ describe("batch queue concurrency", () => {
   });
 
   it("passes the chosen folder and pattern into prepare and the job, including a retry", async () => {
-    const seen: Array<{ where: string; directory: string | null; pattern: string | null }> = [];
+    const seen: Array<{ where: string; directory: string | null; suffix: string | null }> = [];
     let failOnce = true;
     const { queue } = harness(async (_item, _probe, hooks, output) => {
-      seen.push({ where: "job", directory: output.directory, pattern: output.pattern });
+      seen.push({ where: "job", directory: output.directory, suffix: output.suffix });
       if (failOnce) {
         failOnce = false;
         hooks.onFail({ message: "失败" });
@@ -655,15 +655,15 @@ describe("batch queue concurrency", () => {
       }
       hooks.onDone(done("a"));
     }, async (item) => {
-      seen.push({ where: "prepare", directory: item.outputDirectory ?? null, pattern: null });
+      seen.push({ where: "prepare", directory: item.outputDirectory ?? null, suffix: null });
       return { ok: true, probe: probe(item.id, 80) };
     });
-    await queue.start([source("a", 80, null)], { directory: "/out", pattern: "{originalStem}_a.mp4" });
+    await queue.start([source("a", 80, null)], { directory: "/out", fileName: null, suffix: "_a" });
     await queue.whenSettled();
     queue.retryItem("a");
     await queue.whenSettled();
     expect(seen.map((item) => item.directory)).toEqual(["/out", "/out", "/out", "/out"]);
-    expect(seen.filter((item) => item.where === "job").every((item) => item.pattern === "{originalStem}_a.mp4")).toBe(true);
+    expect(seen.filter((item) => item.where === "job").every((item) => item.suffix === "_a")).toBe(true);
     expect(queue.snapshot().items[0]?.status).toBe("success");
   });
 

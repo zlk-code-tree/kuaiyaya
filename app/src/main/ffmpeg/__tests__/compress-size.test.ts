@@ -209,7 +209,7 @@ it("keeps one quality pass when the field is empty, even if a half-size cap woul
       });
     });
 
-    const output = join(dir, "input_720p.mp4");
+    const output = join(dir, "input_1080p.mp4");
     const log = (await readFile(calls, "utf8")).trim().split("\n");
     expect(done.outputPath).toBe(output);
     expect(done.outputBytes).toBe(2 * 1024 * 1024);
@@ -305,7 +305,7 @@ it("saves a lower-bitrate retry when the quality pass and the first cap pass are
     expect(messages[0]).toContain("清晰度优先");
     expect(messages.some((message) => message.includes("按目标上限"))).toBe(true);
     expect(messages.some((message) => message.includes("更低码率"))).toBe(true);
-    expect(existsSync(`${join(dir, "input_720p.mp4")}.partial`)).toBe(false);
+    expect(existsSync(`${join(dir, "input_1080p.mp4")}.partial`)).toBe(false);
     expect(await readFile(input, "utf8")).toBe("original-bytes");
   });
 });
@@ -333,7 +333,7 @@ it("does not save when two cap passes stay above the cap but below the source", 
         },
       });
     });
-    const output = join(dir, "input_720p.mp4");
+    const output = join(dir, "input_1080p.mp4");
     expect(failure).toBe(MSG.missedCap);
     expect(failure).not.toContain("未小于原片");
     expect((await readFile(calls, "utf8")).trim().split("\n")).toHaveLength(3);
@@ -369,7 +369,7 @@ it("uses the not-smaller failure when a cap pass is not smaller than the source"
     expect(failure).toBe(MSG.notSmaller);
     expect(failure).not.toContain("未能压到目标体积");
     expect((await readFile(calls, "utf8")).trim().split("\n")).toHaveLength(2);
-    expect(existsSync(join(dir, "input_720p.mp4"))).toBe(false);
+    expect(existsSync(join(dir, "input_1080p.mp4"))).toBe(false);
     expect(await readFile(input, "utf8")).toBe("original-bytes");
   });
 });
@@ -397,7 +397,7 @@ it("does not save a result that is not smaller than the source", async () => {
         },
       });
     });
-    const output = join(dir, "input_720p.mp4");
+    const output = join(dir, "input_1080p.mp4");
     expect(failure).toBe(MSG.notSmaller);
     expect(failure).not.toContain("未能压到目标体积");
     expect((await readFile(calls, "utf8")).trim().split("\n")).toHaveLength(1);
@@ -420,7 +420,7 @@ it("writes the chosen name into the chosen folder and does not overwrite an exis
     const caps: EncoderCaps = {
       x265: false, videotoolbox: true, ffmpegVersion: "test", probedAt: "", ffmpegPath: executable,
     };
-    const output = { directory: outDir, pattern: "{originalStem}_mail.mp4" };
+    const output = { directory: outDir, fileName: "input_mail.mp4", suffix: null };
     const run = () => new Promise<{ outputPath: string }>((resolve, reject) => {
       void new CompressJob().run({
         ffmpegPath: executable,
@@ -439,10 +439,105 @@ it("writes the chosen name into the chosen folder and does not overwrite an exis
     const first = await run();
     expect(first.outputPath).toBe(join(outDir, "input_mail (2).mp4"));
     expect(await readFile(existing, "utf8")).toBe("keep");
-    expect(existsSync(join(dir, "input_720p.mp4"))).toBe(false);
+    expect(existsSync(join(dir, "input_1080p.mp4"))).toBe(false);
     const second = await run();
     expect(second.outputPath).toBe(join(outDir, "input_mail (3).mp4"));
     expect(await readFile(existing, "utf8")).toBe("keep");
+  });
+});
+
+it("does not reuse a finished path, and a cancel leaves no partial", async () => {
+  await withFakeFfmpeg(onePass, async (dir, executable) => {
+    const input = join(dir, "input.mp4");
+    await writeFile(input, "original-bytes");
+    const caps: EncoderCaps = {
+      x265: false, videotoolbox: true, ffmpegVersion: "test", probedAt: "", ffmpegPath: executable,
+    };
+    const run = (exists: (p: string) => boolean) => new Promise<string>((resolve, reject) => {
+      void new CompressJob().run({
+        ffmpegPath: executable,
+        probe: probeFor(input, 5 * 1024 * 1024),
+        targetMB: null,
+        caps,
+        hooks: {
+          exists,
+          onProgress: () => undefined,
+          onDone: (event) => resolve(event.outputPath),
+          onFail: (event) => reject(new Error(event.message)),
+        },
+      });
+    });
+    const first = await run(existsSync);
+    const kept = await readFile(first);
+    const second = await run(() => false);
+    expect(first).toBe(join(dir, "input_1080p.mp4"));
+    expect(second).toBe(join(dir, "input_1080p (2).mp4"));
+    expect(await readFile(first)).toEqual(kept);
+    expect(await readFile(input, "utf8")).toBe("original-bytes");
+  });
+
+  const sleeping = "#!/bin/sh\nwhile true; do :; done\n";
+  await withFakeFfmpeg(sleeping, async (dir, executable) => {
+    const input = join(dir, "input.mp4");
+    await writeFile(input, "original-bytes");
+    const caps: EncoderCaps = {
+      x265: false, videotoolbox: true, ffmpegVersion: "test", probedAt: "", ffmpegPath: executable,
+    };
+    const job = new CompressJob();
+    let message = "";
+    const running = job.run({
+      ffmpegPath: executable,
+      probe: probeFor(input, 5 * 1024 * 1024),
+      targetMB: null,
+      caps,
+      hooks: {
+        exists: () => false,
+        onProgress: () => undefined,
+        onDone: () => undefined,
+        onFail: (event) => { message = event.message; },
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    await job.cancel();
+    await running;
+    expect(message).toContain("已取消");
+    expect(existsSync(join(dir, "input_1080p.mp4"))).toBe(false);
+    expect(existsSync(`${join(dir, "input_1080p.mp4")}.partial`)).toBe(false);
+    expect(await readFile(input, "utf8")).toBe("original-bytes");
+  });
+});
+
+it("gives concurrent jobs in one folder different paths", async () => {
+  await withFakeFfmpeg(onePass, async (dir, executable) => {
+    const outDir = join(dir, "out");
+    await mkdir(outDir);
+    const caps: EncoderCaps = {
+      x265: false, videotoolbox: true, ffmpegVersion: "test", probedAt: "", ffmpegPath: executable,
+    };
+    await writeFile(join(dir, "假期.mp4"), "original-bytes");
+    await writeFile(join(dir, "假期.mov"), "original-bytes");
+    const start = (name: string) => new Promise<string>((resolve, reject) => {
+      void new CompressJob().run({
+        ffmpegPath: executable,
+        probe: probeFor(join(dir, name), 5 * 1024 * 1024),
+        targetMB: null,
+        output: { directory: outDir, fileName: null, suffix: "_1080p" },
+        caps,
+        hooks: {
+          exists: existsSync,
+          onProgress: () => undefined,
+          onDone: (event) => resolve(event.outputPath),
+          onFail: (event) => reject(new Error(event.message)),
+        },
+      });
+    });
+    const paths = await Promise.all([start("假期.mp4"), start("假期.mov")]);
+    expect(new Set(paths).size).toBe(2);
+    expect(paths.map((p) => p.startsWith(outDir)).every(Boolean)).toBe(true);
+    expect(await readFile(join(dir, "假期.mp4"), "utf8")).toBe("original-bytes");
+    expect(await readFile(join(dir, "假期.mov"), "utf8")).toBe("original-bytes");
+    expect(existsSync(`${paths[0]}.partial`)).toBe(false);
+    expect(existsSync(`${paths[1]}.partial`)).toBe(false);
   });
 });
 
@@ -485,7 +580,7 @@ dd if=/dev/zero of="$last" bs=1024 count=100 2>/dev/null
     expect(done.retried).toBe(false);
     expect(done.qualityReduced).toBe(false);
     expect((await readFile(calls, "utf8")).trim().split("\n")).toEqual(["vt", "x265"]);
-    expect((await stat(join(dir, "input_720p.mp4"))).size).toBe(100 * 1024);
+    expect((await stat(join(dir, "input_1080p.mp4"))).size).toBe(100 * 1024);
     expect(await readFile(input, "utf8")).toBe("original-bytes");
   });
 });

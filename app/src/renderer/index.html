@@ -94,19 +94,19 @@
           <div class="output-block">
             <div class="output-line">
               <div class="output-copy">
-                <div class="panel-label">保存到</div>
-                <div class="panel-caption output-dir" id="outputDirLabel">与原片同一目录</div>
+                <div class="panel-label">输出</div>
+                <div class="panel-caption output-dir" id="outputDirLabel">原片同目录</div>
               </div>
               <button class="linkish" id="outputDirBtn" type="button">更改</button>
               <button class="linkish hidden" id="outputDirReset" type="button">恢复默认</button>
             </div>
             <label class="pattern-field">
               <span>文件名</span>
-              <input id="outputPattern" type="text" spellcheck="false" autocomplete="off" placeholder="{originalStem}_1080p.mp4" aria-label="输出文件名式样，留空则按清晰度命名" />
+              <input id="outputFileName" type="text" spellcheck="false" autocomplete="off" aria-label="这一次的输出文件名" />
             </label>
-            <div class="hint" id="outputPatternHint">留空按清晰度命名（1080p 为原名_1080p.mp4）。{originalStem} 会换成原文件名。同名自动加 (2)、(3)，不覆盖。</div>
+            <div class="hint" id="outputNameHint">重名自动加 (2)、(3)，不覆盖。</div>
           </div>
-          <div class="out-rule" id="outRule">输出 HEVC（H.265）mp4，大尺寸视频会按比例缩小，不放大。默认与原片保存在同一目录。</div>
+          <div class="out-rule" id="outRule">输出 HEVC（H.265）mp4，大尺寸视频会按比例缩小，不放大。</div>
         </div>
         <div class="quality-callout">
           <div class="quality-mark" aria-hidden="true">✦</div>
@@ -148,17 +148,17 @@
           <div class="output-block">
             <div class="output-line">
               <div class="output-copy">
-                <div class="panel-label">保存到</div>
-                <div class="panel-caption output-dir" id="queueOutputDirLabel">与原片同一目录</div>
+                <div class="panel-label">输出</div>
+                <div class="panel-caption output-dir" id="queueOutputDirLabel">原片同目录，各支回到自己的目录</div>
               </div>
               <button class="linkish" id="queueOutputDirBtn" type="button">更改</button>
               <button class="linkish hidden" id="queueOutputDirReset" type="button">恢复默认</button>
             </div>
             <label class="pattern-field">
-              <span>文件名</span>
-              <input id="queueOutputPattern" type="text" spellcheck="false" autocomplete="off" placeholder="{originalStem}_1080p.mp4" aria-label="输出文件名式样，留空则按清晰度命名" />
+              <span>后缀</span>
+              <input id="queueSuffix" type="text" spellcheck="false" autocomplete="off" aria-label="全队共用的文件名后缀" />
             </label>
-            <div class="hint" id="queueOutputHint">留空按清晰度命名（1080p 为原名_1080p.mp4）。{originalStem} 会换成原文件名。同名自动加 (2)、(3)，不覆盖。</div>
+            <div class="hint" id="queueOutputHint">例如 原名_1080p.mp4。重名自动加 (2)、(3)，不覆盖。</div>
           </div>
         </div>
         <div class="queue-list" id="queueList"></div>

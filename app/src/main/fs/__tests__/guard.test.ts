@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { MSG } from "../../../shared/messages";
 import type { ProbeInfo } from "../../../shared/types";
-import { checkGuards } from "../guard";
+import { checkGuards, checkOutputPlan } from "../guard";
 
 function probe(path: string): ProbeInfo {
   return {
@@ -42,10 +42,28 @@ describe("output directory guards", () => {
     expect((await checkGuards(probe(source), null)).ok).toBe(true);
     const blockedFile = await checkGuards(probe(source), null, custom);
     expect(blockedFile.ok).toBe(false);
-    expect(blockedFile.message).toBe(MSG.noWriteCustom);
+    expect(blockedFile.message).toBe(MSG.outputNotFolder);
     const blockedMissing = await checkGuards(probe(source), null, missing);
     expect(blockedMissing.message).toBe(MSG.noWriteCustom);
     const blockedSource = await checkGuards(probe(join(dir, "gone", "source.mp4")), null);
     expect(blockedSource.message).toBe(MSG.noWrite);
+
+    const asFile = await checkOutputPlan(
+      [{ filePath: source, targetMB: null, sizeBytes: 8 * 1024 * 1024 }],
+      source,
+    );
+    expect(asFile.ok).toBe(false);
+    expect(asFile.message).toBe(MSG.outputIsSource);
+
+    const low = await checkOutputPlan(
+      [
+        { filePath: join(dir, "a.mp4"), targetMB: null, sizeBytes: 8 * 1024 * 1024 },
+        { filePath: join(dir, "b.mp4"), targetMB: null, sizeBytes: 8 * 1024 * 1024 },
+      ],
+      dir,
+      async () => 1024,
+    );
+    expect(low.ok).toBe(false);
+    expect(low.reason).toBe("disk_low");
   });
 });

@@ -26,12 +26,14 @@ export interface ProbeInfo {
   container: string;
 }
 
-/** 没改时 directory 与 pattern 都是 null：跟原片同目录，按清晰度命名。 */
+/** 没改目录时跟原片同目录。文件名默认一律是原名_1080p.mp4。 */
 export interface OutputPlan {
-  /** null：与原片同一目录。 */
+  /** null：与原片同一目录。批量在 null 时各支回各自原片目录。 */
   directory: string | null;
-  /** null：按清晰度命名。有值则按式样命名，{originalStem} 换成原文件名。 */
-  pattern: string | null;
+  /** 单文件这一次的完整文件名。null 表示默认。批量留 null。 */
+  fileName: string | null;
+  /** 批量全队后缀，例如 `_1080p`。null 表示默认。单文件留 null。 */
+  suffix: string | null;
 }
 
 export interface StartInput {
@@ -156,7 +158,7 @@ export type UpdateCheckResult =
 
 export interface KuaiyayaAPI {
   selectVideo(): Promise<string[]>;
-  selectOutputDirectory(): Promise<string | null>;
+  selectOutputDirectory(defaultPath?: string | null): Promise<string | null>;
   queueStart(input: QueueStartRequest): Promise<QueueStartResult>;
   queueCancelItem(id: string): Promise<void>;
   queueCancelAll(): Promise<void>;

@@ -113,11 +113,11 @@ input[type="range"].is-unset::-webkit-slider-thumb { opacity: 0; width: 0; heigh
 .preset-btn.is-on,
 .preset-btn[aria-pressed="true"] { background: #f4c941; border-color: #f4c941; color: #29230f; }
 .preset-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.output-block { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.output-block { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .output-line { display: flex; align-items: center; gap: 8px; }
 .output-copy { flex: 1; min-width: 0; }
 .output-dir { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pattern-field { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.pattern-field { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
 .pattern-field span { flex-shrink: 0; font-size: 12px; color: var(--text-secondary); }
 .pattern-field input {
   flex: 1;

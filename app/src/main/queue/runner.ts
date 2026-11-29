@@ -88,7 +88,7 @@ function clampLimit(value: number): 1 | 2 | 3 {
  */
 export class BatchQueue {
   private items: QueueItemSnapshot[] = [];
-  private outputPlan: OutputPlan = { directory: null, pattern: null };
+  private outputPlan: OutputPlan = { directory: null, fileName: null, suffix: null };
   private phase: QueuePhase = "idle";
   private batchLimit: 1 | 2 | 3 = 1;
   private inflight = 0;
