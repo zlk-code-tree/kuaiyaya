@@ -1,6 +1,8 @@
-import type { AnalysisProgress, AppScreen, DoneEvent, FailEvent, LicenseState, ProbeInfo, ProgressEvent, QualityAnalysis, UpdateCheckResult } from "../shared/types";
+import type { AnalysisProgress, AppScreen, DoneEvent, FailEvent, LicenseState, OutputPlan, ProbeInfo, ProgressEvent, QualityAnalysis, UpdateCheckResult } from "../shared/types";
 import { MSG } from "../shared/messages";
-import { suggestedOutputName } from "../shared/filename";
+import { DEFAULT_OUTPUT_SUFFIX, fileStem, normalizeBatchSuffix } from "../shared/filename";
+import { carryBatchToPrepare, carryPrepareToBatch, freshBatchSettings, freshOutputSettings, outputUsesDefault, restoreOutputSettings, type OutputSettings } from "../shared/output-settings";
+import { readSharedTarget } from "../shared/queue";
 import { MEDIA_SCHEME, isOutputPreviewUrl } from "../shared/preview-url";
 import { fitOutput, outputLabel } from "../shared/scale";
 import { clearPreviewVideo, donePreviewView, firstFrameNudge, type DonePreviewAvailability } from "./done-preview";
@@ -8,11 +10,12 @@ import { doneSubtitle } from "./done-sub";
 import { $, formatDuration, formatElapsed, formatMB, formatRemainDetail, toast } from "./dom";
 import { createQueueController, type QueueController } from "./queue-ui";
 import { showScreen } from "./state/machine";
-import { applySlider, applyTyped, fromFileSize, sliderThumbMB, tooLarge, type TargetState } from "./state/target-size";
+import { SIZE_PRESETS_MB, applySlider, applyTyped, fromFileSize, sliderThumbMB, tooLarge, type TargetState } from "./state/target-size";
 
 const HINT_EMPTY = "没填时，按清晰度估算这支视频在保证画质下能压到多小，再按这个结果压。1080p 及以下不缩小，更高分辨率长边不超过 1920。";
 const HINT_CAP = "这个数字是上限。尽量压到这个体积，并在限制里把清晰度做到最好；能压得更小就保留更小的，不会往大了凑。必须小于原片。";
 const HINT_INVALID = "请输入 1 以上的整数 MB，或清空后按清晰度自动压。";
+const OUTPUT_HINT = "重名自动加 (2)、(3)，不覆盖。";
 
 const api = window.kuaiyaya;
 
@@ -21,6 +24,10 @@ let queue!: QueueController;
 let license: LicenseState | null = null;
 let probe: ProbeInfo | null = null;
 let target: TargetState | null = null;
+let outputSettings: OutputSettings = freshBatchSettings();
+/** 只作为下一次文件夹对话框的起点，不会变成新准备页或新一批的默认目录。 */
+let dialogStartPath: string | null = null;
+let activeOutput: OutputPlan = { directory: null, fileName: null, suffix: null };
 let lastOutput: string | null = null;
 let working = false;
 let analyzing = false;
@@ -168,13 +175,131 @@ function renderTarget(opts?: { keepInput?: boolean }): void {
   const banner = $("targetBanner");
   const blocked = tooLarge(target);
   banner.classList.toggle("hidden", !blocked);
+  renderOutputRule();
+  syncOutputChrome();
+  syncStartButton();
+}
+
+function currentOutput(): OutputPlan {
+  const fileName = outputSettings.fileName.trim();
+  return { directory: outputSettings.directory, fileName: fileName || null, suffix: null };
+}
+
+function currentBatchOutput(): OutputPlan {
+  const suffix = outputSettings.suffix.trim();
+  return { directory: outputSettings.directory, fileName: null, suffix: suffix || null };
+}
+
+function renderOutputRule(): void {
+  if (!probe) return;
   const out = fitOutput({ width: probe.displayWidth, height: probe.displayHeight });
   const dim = outputLabel({ width: probe.displayWidth, height: probe.displayHeight });
   const scaled = out.width !== probe.displayWidth || out.height !== probe.displayHeight;
   $("outRule").textContent = scaled
-    ? `输出 ${dim} HEVC（H.265）mp4，带 hvc1 和 faststart。视频会按比例缩小，不放大。将保存为「${suggestedOutputName(probe.path, out)}」，与原片同一目录。`
-    : `输出保持 ${dim} HEVC（H.265）mp4，带 hvc1 和 faststart，不缩小。将保存为「${suggestedOutputName(probe.path, out)}」，与原片同一目录。`;
-  syncStartButton();
+    ? `输出 ${dim} HEVC（H.265）mp4，带 hvc1 和 faststart。视频会按比例缩小，不放大。`
+    : `输出保持 ${dim} HEVC（H.265）mp4，带 hvc1 和 faststart，不缩小。`;
+}
+
+function markPresets(prefix: string, mb: number | null): void {
+  for (const preset of SIZE_PRESETS_MB) {
+    const button = $(`${prefix}${preset}`) as HTMLButtonElement;
+    const on = mb === preset;
+    button.setAttribute("aria-pressed", on ? "true" : "false");
+    button.classList.toggle("is-on", on);
+  }
+}
+
+function syncOutputChrome(queueLocked?: boolean, samplePath?: string | null): void {
+  const readyLabel = $("outputDirLabel");
+  readyLabel.textContent = outputSettings.directory ?? "原片同目录";
+  if (outputSettings.directory) readyLabel.title = outputSettings.directory;
+  else readyLabel.removeAttribute("title");
+  const queueLabel = $("queueOutputDirLabel");
+  queueLabel.textContent = outputSettings.directory ?? "原片同目录，各支回到自己的目录";
+  if (outputSettings.directory) queueLabel.title = outputSettings.directory;
+  else queueLabel.removeAttribute("title");
+  $("outputDirReset").classList.toggle("hidden", outputUsesDefault(outputSettings, probe?.path ?? null, "single"));
+  $("queueOutputDirReset").classList.toggle("hidden", outputUsesDefault(outputSettings, samplePath ?? null, "batch"));
+  $("outputNameHint").textContent = OUTPUT_HINT;
+  const stem = samplePath ? fileStem(samplePath) : "原名";
+  $("queueOutputHint").textContent = `例如 ${stem}${normalizeBatchSuffix(outputSettings.suffix)}.mp4。重名自动加 (2)、(3)，不覆盖。`;
+  const fileInput = $("outputFileName") as HTMLInputElement;
+  if (document.activeElement !== fileInput && fileInput.value !== outputSettings.fileName) fileInput.value = outputSettings.fileName;
+  const suffixInput = $("queueSuffix") as HTMLInputElement;
+  if (document.activeElement !== suffixInput && suffixInput.value !== outputSettings.suffix) suffixInput.value = outputSettings.suffix;
+  markPresets("readyPreset", target && !target.invalid ? target.targetMB : null);
+  const queueRead = readSharedTarget(($("queueTarget") as HTMLInputElement).value);
+  markPresets("queuePreset", queueRead.kind === "shared" ? queueRead.mb : null);
+  const readyLocked = working;
+  for (const id of ["outputFileName", "outputDirBtn", "outputDirReset"]) {
+    ($(id) as HTMLButtonElement).disabled = readyLocked;
+  }
+  if (queueLocked == null) return;
+  for (const id of ["queueSuffix", "queueOutputDirBtn", "queueOutputDirReset", "queuePreset10", "queuePreset25"]) {
+    ($(id) as HTMLButtonElement).disabled = queueLocked;
+  }
+}
+
+function refreshOutputUi(): void {
+  if (probe && target) renderTarget();
+  else syncOutputChrome();
+  queue.syncStartButton();
+}
+
+function outputLocked(): boolean {
+  return working || analyzing || queue.outputLocked();
+}
+
+function restoreOutput(): void {
+  if (outputLocked()) return;
+  const mode = screen === "screen-queue" ? "batch" : "single";
+  outputSettings = restoreOutputSettings(probe?.path ?? null, mode);
+  refreshOutputUi();
+}
+
+async function chooseOutputDirectory(): Promise<void> {
+  if (outputLocked()) return;
+  const picked = await api.selectOutputDirectory(dialogStartPath);
+  if (!picked || outputLocked()) return;
+  dialogStartPath = picked;
+  outputSettings = { ...outputSettings, directory: picked };
+  refreshOutputUi();
+}
+
+function onFileNameInput(event: Event): void {
+  outputSettings = { ...outputSettings, fileName: (event.target as HTMLInputElement).value };
+  syncOutputChrome();
+}
+
+function onFileNameBlur(): void {
+  if (outputSettings.fileName.trim() || !probe) return;
+  outputSettings = { ...outputSettings, fileName: freshOutputSettings(probe.path).fileName };
+  syncOutputChrome();
+}
+
+function onSuffixInput(event: Event): void {
+  outputSettings = { ...outputSettings, suffix: (event.target as HTMLInputElement).value };
+  syncOutputChrome();
+}
+
+function onSuffixBlur(): void {
+  if (outputSettings.suffix.trim()) return;
+  outputSettings = { ...outputSettings, suffix: DEFAULT_OUTPUT_SUFFIX };
+  syncOutputChrome();
+}
+
+function carryOutputFromPrepare(): void {
+  if (!probe) {
+    outputSettings = freshBatchSettings();
+    return;
+  }
+  outputSettings = carryPrepareToBatch(probe.path, outputSettings.fileName, outputSettings.directory);
+  syncOutputChrome();
+}
+
+function beginNewBatchOutput(): void {
+  outputSettings = freshBatchSettings();
+  syncOutputChrome();
 }
 
 function renderAnalysisSummary(): void {
@@ -287,10 +412,13 @@ function fillFileCard(): void {
   $("workSub").textContent = sub;
 }
 
-function showReady(info: ProbeInfo, carriedMB: number | null = null): void {
+function showReady(info: ProbeInfo, carriedMB: number | null = null, fromQueue = false): void {
   probe = info;
   qualityAnalysis = null;
   target = fromFileSize(info.sizeBytes, carriedMB);
+  outputSettings = fromQueue
+    ? carryBatchToPrepare(info.path, outputSettings.suffix, outputSettings.directory)
+    : freshOutputSettings(info.path);
   fillFileCard();
   renderTarget();
   setScreen("screen-ready");
@@ -300,6 +428,7 @@ function goIdle(): void {
   probe = null;
   target = null;
   qualityAnalysis = null;
+  outputSettings = freshBatchSettings();
   setScreen("screen-idle");
 }
 
@@ -390,7 +519,8 @@ async function onStart(): Promise<void> {
     showAlert("无法开始压缩", MSG.targetTooLarge);
     return;
   }
-  const guard = await api.checkStartGuards({ filePath: probe.path, targetMB: target.targetMB });
+  activeOutput = currentOutput();
+  const guard = await api.checkStartGuards({ filePath: probe.path, targetMB: target.targetMB, output: activeOutput });
   if (!guard.ok) {
     showAlert("无法开始压缩", guard.message ?? MSG.targetTooLarge);
     return;
@@ -411,7 +541,7 @@ async function onStart(): Promise<void> {
     setScreen("screen-work");
     working = true;
     try {
-      await api.startCompress({ filePath: probe.path, targetMB: target.targetMB });
+      await api.startCompress({ filePath: probe.path, targetMB: target.targetMB, output: activeOutput });
       showCompressUi();
     } catch (err) {
       working = false;
@@ -450,7 +580,7 @@ async function beginCompress(): Promise<void> {
   setScreen("screen-work");
   working = true;
   try {
-    await api.startCompress({ filePath: probe.path, targetMB: target.targetMB });
+    await api.startCompress({ filePath: probe.path, targetMB: target.targetMB, output: activeOutput });
   } catch (err) {
     working = false;
     setScreen("screen-ready");
@@ -706,6 +836,7 @@ function onDone(ev: DoneEvent): void {
     usedAnalysis,
     encoder: ev.encoder,
     analysisEncoder: usedAnalysis ? qualityAnalysis?.encoder ?? null : null,
+    customDirectory: activeOutput.directory != null,
   });
   $("statBefore").textContent = formatMB(ev.inputBytes);
   $("statAfter").textContent = formatMB(ev.outputBytes);
@@ -767,7 +898,11 @@ function bind(): void {
     setScreen,
     currentProbe: () => probe,
     currentReadyCap: () => (target && !target.invalid ? target.targetMB : null),
-    openSingle: (info, carriedMB) => showReady(info, carriedMB ?? null),
+    currentOutput: currentBatchOutput,
+    carryOutputFromPrepare,
+    beginNewBatchOutput,
+    syncOutputChrome,
+    openSingle: (info, carriedMB, fromQueue) => showReady(info, carriedMB ?? null, fromQueue === true),
     goIdle,
     hasLicense: () => license == null || license.hasStoredKey,
     license: () => license ? Promise.resolve(license) : api.license.getState(),
@@ -865,6 +1000,22 @@ function bind(): void {
     $("analysisOverlay").classList.remove("show");
     ($("analyzeBtn") as HTMLButtonElement).focus();
   });
+
+  for (const mb of SIZE_PRESETS_MB) {
+    $(`readyPreset${mb}`).addEventListener("click", () => {
+      if (!target) return;
+      target = applyTyped(target, String(mb));
+      renderTarget();
+    });
+  }
+  $("outputDirBtn").addEventListener("click", () => void chooseOutputDirectory());
+  $("queueOutputDirBtn").addEventListener("click", () => void chooseOutputDirectory());
+  $("outputDirReset").addEventListener("click", () => restoreOutput());
+  $("queueOutputDirReset").addEventListener("click", () => restoreOutput());
+  $("outputFileName").addEventListener("input", onFileNameInput);
+  $("outputFileName").addEventListener("blur", onFileNameBlur);
+  $("queueSuffix").addEventListener("input", onSuffixInput);
+  $("queueSuffix").addEventListener("blur", onSuffixBlur);
 
   const slider = $("sizeSlider") as HTMLInputElement;
   const input = $("sizeInput") as HTMLInputElement;

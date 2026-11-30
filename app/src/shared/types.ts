@@ -26,10 +26,21 @@ export interface ProbeInfo {
   container: string;
 }
 
+/** 没改目录时跟原片同目录。文件名默认一律是原名_1080p.mp4。 */
+export interface OutputPlan {
+  /** null：与原片同一目录。批量在 null 时各支回各自原片目录。 */
+  directory: string | null;
+  /** 单文件这一次的完整文件名。null 表示默认。批量留 null。 */
+  fileName: string | null;
+  /** 批量全队后缀，例如 `_1080p`。null 表示默认。单文件留 null。 */
+  suffix: string | null;
+}
+
 export interface StartInput {
   filePath: string;
   /** null：没填，只走清晰度优先。正整数：必须压进的上限。 */
   targetMB: number | null;
+  output?: OutputPlan;
 }
 
 export type QualityMetric = "vmaf" | "ssim";
@@ -147,6 +158,7 @@ export type UpdateCheckResult =
 
 export interface KuaiyayaAPI {
   selectVideo(): Promise<string[]>;
+  selectOutputDirectory(defaultPath?: string | null): Promise<string | null>;
   queueStart(input: QueueStartRequest): Promise<QueueStartResult>;
   queueCancelItem(id: string): Promise<void>;
   queueCancelAll(): Promise<void>;

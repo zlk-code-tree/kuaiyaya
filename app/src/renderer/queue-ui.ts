@@ -1,6 +1,7 @@
 import { MSG } from "../shared/messages";
 import { carriedCapMB, countCompressibleDrafts, displayedQueueSlots, itemTargetMB, normalizeDeviceLimit, queueConcurrencyLine, queueStartAllowed, queueStartDisabled, queueSummaryLine, queueTargetTextFromReady, readSharedTarget, resolveQueueLead, targetSkipsItem, type QueueItemSnapshot, type QueueSnapshot, type QueueStartItem } from "../shared/queue";
-import type { AppScreen, LicenseState, ProbeInfo, ProgressEvent } from "../shared/types";
+import type { AppScreen, LicenseState, OutputPlan, ProbeInfo, ProgressEvent } from "../shared/types";
+import { SIZE_PRESETS_MB } from "./state/target-size";
 import { isLikelyVideoPath } from "../shared/video-ext";
 import { doneSubtitle } from "./done-sub";
 import { $, formatDuration, formatElapsed, formatMB, formatRemainDetail, toast } from "./dom";
@@ -16,6 +17,7 @@ export interface QueueController {
   mount(): void;
   ingest(paths: string[], mode: "add" | "replace"): Promise<void>;
   isRunning(): boolean;
+  outputLocked(): boolean;
   syncStartButton(): void;
 }
 
@@ -26,7 +28,11 @@ interface QueueDeps {
   currentProbe: () => ProbeInfo | null;
   /** 准备页上已经填好的上限。空着或非法时为 null。 */
   currentReadyCap: () => number | null;
-  openSingle: (info: ProbeInfo, carriedMB?: number | null) => void;
+  currentOutput: () => OutputPlan;
+  carryOutputFromPrepare: () => void;
+  beginNewBatchOutput: () => void;
+  syncOutputChrome: (queueLocked?: boolean, samplePath?: string | null) => void;
+  openSingle: (info: ProbeInfo, carriedMB?: number | null, fromQueue?: boolean) => void;
   goIdle: () => void;
   hasLicense: () => boolean;
   license: () => Promise<LicenseState>;
@@ -72,6 +78,7 @@ export function createQueueController(deps: QueueDeps): QueueController {
   let ingestDepth = 0;
   let deviceLimit: number | null = null;
   let frozenLine: string | null = null;
+  let outputBesideSource = true;
   let loadingConcurrency = false;
   let seenRunning = new Set<string>();
 
@@ -91,13 +98,21 @@ export function createQueueController(deps: QueueDeps): QueueController {
     return read.kind === "shared" ? read.mb : null;
   }
 
-  function openSingle(info: ProbeInfo): void {
+  function outputLocked(): boolean {
+    return started || waitingKey || arming;
+  }
+
+  function samplePath(): string | null {
+    return drafts.find((item) => item.probe)?.filePath ?? drafts[0]?.filePath ?? null;
+  }
+
+  function openSingle(info: ProbeInfo, fromQueue = false): void {
     const carried = deps.getScreen() === "screen-queue"
       ? carriedCapMB(readSharedTarget(targetField().value))
       : null;
     drafts = [];
     clearTargetField();
-    deps.openSingle(info, carried);
+    deps.openSingle(info, carried, fromQueue);
   }
 
   function setQueueTargetText(text: string): void {
@@ -184,7 +199,7 @@ export function createQueueController(deps: QueueDeps): QueueController {
         if (!only) return;
         if (only.probe) {
           if (deps.getScreen() === "screen-ready" && deps.currentProbe()?.path === only.filePath) return;
-          openSingle(only.probe);
+          openSingle(only.probe, false);
           return;
         }
         deps.showAlert("无法打开文件", only.error ?? MSG.queueUnreadable);
@@ -201,6 +216,8 @@ export function createQueueController(deps: QueueDeps): QueueController {
       live = null;
       if (entering) {
         setQueueTargetText(fromReady ? queueTargetTextFromReady(deps.currentReadyCap()) : "");
+        if (fromReady) deps.carryOutputFromPrepare();
+        else deps.beginNewBatchOutput();
       }
       deps.setScreen("screen-queue");
       requestConcurrency();
@@ -252,7 +269,7 @@ export function createQueueController(deps: QueueDeps): QueueController {
     drafts = drafts.filter((item) => item.id !== id);
     if (drafts.length === 1 && drafts[0]?.probe) {
       const info = drafts[0].probe;
-      openSingle(info);
+      openSingle(info, true);
       return;
     }
     if (drafts.length <= 1) {
@@ -330,6 +347,7 @@ export function createQueueController(deps: QueueDeps): QueueController {
     $("queueRetryFailed").classList.toggle("hidden", !(started && live?.phase === "done" && failed > 0));
     $("queueBack").classList.toggle("hidden", running);
     targetField().disabled = started || waitingKey || arming;
+    deps.syncOutputChrome(outputLocked(), samplePath());
     syncStartButton();
     renderHint();
     renderSummary();
@@ -445,6 +463,7 @@ export function createQueueController(deps: QueueDeps): QueueController {
         usedAnalysis: false,
         encoder: item.encoder ?? "x265",
         analysisEncoder: null,
+        customDirectory: !outputBesideSource,
       });
       row.append(note);
     } else if (item.message && item.status !== "running") {
@@ -526,6 +545,8 @@ export function createQueueController(deps: QueueDeps): QueueController {
     if (started || waitingKey || arming || ingesting() || deps.isSingleBusy()) return;
     const read = readSharedTarget(targetField().value);
     if (!queueStartAllowed(read)) return;
+    const output = deps.currentOutput();
+    outputBesideSource = output.directory == null;
     const items = payload();
     arming = true;
     syncChrome();
@@ -543,7 +564,7 @@ export function createQueueController(deps: QueueDeps): QueueController {
       }
       frozenLine = queueConcurrencyLine(displayedQueueSlots(deviceLimit, compressibleCount()));
       renderLead();
-      const result = await deps.api.queueStart({ items });
+      const result = await deps.api.queueStart({ items, output });
       if (!result.ok) {
         waitingKey = false;
         frozenLine = null;
@@ -574,6 +595,13 @@ export function createQueueController(deps: QueueDeps): QueueController {
   function mount(): void {
     requestConcurrency();
     targetField().addEventListener("input", () => render());
+    for (const mb of SIZE_PRESETS_MB) {
+      $(`queuePreset${mb}`).addEventListener("click", () => {
+        if (started || waitingKey || arming) return;
+        setQueueTargetText(String(mb));
+        render();
+      });
+    }
     $("queueStart").addEventListener("click", () => void onStart());
     $("queueAdd").addEventListener("click", () => {
       if (started || waitingKey || arming || deps.isSingleBusy()) return;
@@ -601,5 +629,5 @@ export function createQueueController(deps: QueueDeps): QueueController {
     });
   }
 
-  return { mount, ingest, isRunning, syncStartButton };
+  return { mount, ingest, isRunning, outputLocked, syncStartButton };
 }
